@@ -1,0 +1,1263 @@
+---
+title: "SeqAnalysis"
+author: "Heyi ZHANG"
+date: "2026-06-19"
+output: html_document
+---
+
+# I. Session Info & Setup
+```{r, include = FALSE}
+# Creation Data: 18 June 2026
+# Last Edit:     23 June 2026
+# Author:        Heyi Zhang
+# Email:         heyi.zhang.22@ucl.ac.uk
+# R Version:     4.4.0 (2024-04-24 ucrt)
+# RStudio V:     2025.09.0+387
+# Platform:      x86_64-w64-mingw32/x64
+sessionInfo()
+rstudioapi::versionInfo()
+rm(list = ls())  # clean memory
+
+# Load packages
+library(TraMineR)        # TraMineR       (v2.2.11):the R package for sequence analysis
+packageVersion("TraMineR")
+library(haven)           # haven          (v2.5.5): the R package for reading and writing data from/to Stata
+packageVersion("haven")
+library(dplyr)           # dplyr          (v1.1.4): the R package for data manipulation
+packageVersion("dplyr")
+library(writexl)         # writexl        (v1.5.4): the R package for writing data to Excel files
+packageVersion("writexl")
+library(fastcluster)     # fastcluster    (v1.2.6): the R package for hierarchical clustering
+packageVersion("fastcluster")
+library(WeightedCluster) # WeightedCluster(v1.8.0): the R package for retrieving hr cluster membership
+packageVersion("WeightedCluster")
+library(TraMineRextras)  # TraMineRextras (v0.6.8): the R package for plotting multiple curves of cross-sectional entropies
+packageVersion("TraMineRextras")
+
+# Plot size
+mypng <- function(filename, width = 16, height = 10, units = "cm", res = 300, ...) {
+  grDevices::png(filename = filename, width = width, height = height, units = units, res = res, ...)
+}
+par()$mar
+par()$oma
+
+# Custom Axis Calibration (lengths: 37)
+target_idxs   <- c(1,7,12,17,22,27,32,37) # Indices for ages 14,20,25,30,40,45,50 (Index = Age - 13)
+bar_width_d   <- 0.973  # Calibrated step size to correct alignment drift (found experimentally)
+all_centers_d <- seq(from = 0.5 + (bar_width_d/2), by = bar_width_d, length.out = 37) # Calculate center X-coord for all 37 bars (Offset + Half Width)
+final_ticks_d <- all_centers_d[target_idxs] # Extract final X-coordinates for axis() function
+bar_width_i   <- 1.001
+all_centers_i <- seq(from =   0 + (bar_width_i/2), by = bar_width_i, length.out = 37)
+final_ticks_i <- all_centers_i[target_idxs]
+# 如果 50 还是偏左 -> 把 my_step 改大（例如 1.02）
+# 如果 50 跑到偏右去了 -> 把 my_step 改小（例如 1.01）
+```
+
+# II. Load "elsa_w3w11lhi_seq_wide.dta" from Stata
+
+```{r, include = FALSE}
+# set working directory
+setwd("C:/Users/fbizh/OneDrive - University College London/Desktop/Data/ELSA_W11_accessed08Feb2026/UKDA-5050-stata/stata/stata13_se")
+library(haven)
+library(dplyr)
+lhi_b_no_labels <- read_dta("0_elsa_w3w11_lhi_lms_spells_9161indiv_14to50_June2026.dta")
+lhi_b           <- lhi_b_no_labels %>% mutate(across(where(is.labelled), as_factor))
+View(lhi_b)
+rm(lhi_b_no_labels)
+```
+
+# III. Define Sequence Data
+
+```{r}
+seqstatl(lhi_b[,6:42])
+# lhi_alph   <- c("Emp FT", "Emp PT", "EduTrng", "Unempl", "NonE_Carers", "NonE_Retire", "NonE_Others")
+lhi_alph <- c("FT", "PT", "Ed", "Un", "Ca", "Re", "Ot")
+lhi_label  <- c("Full-time employment", "Part-time employment", "Education or training", "Unemployment",
+                "NonEmp: caregiving", "NonEmp: retirement", "NonEmp: others")
+lhi_shrtlb <- c("FT", "PT", "Ed", "Un", "Ca", "Re", "Ot")
+lhi_col    <- c("#228B22", "#C2E8C2","#FFF2B2", "#E64A19", "#9467BD", "#A6A6A6","#6BAED3")
+
+# Both sexes
+lhisq_b       <- seqdef(lhi_b[, 10:46], 
+                     alphabet = lhi_alph,
+                     labels   = lhi_label, states = lhi_shrtlb, 
+#                    weights  = lhi_b$retrowgt, 
+                     xtstep   = 10, cpal = lhi_col,
+                     cnames   = 14:50)
+# Men
+lhi_m         <- lhi_b[lhi_b$sex == "Male",]
+lhisq_m       <- seqdef(lhi_m[, 10:46], 
+                     alphabet = lhi_alph, 
+                     labels   = lhi_label, states = lhi_shrtlb, 
+#                    weights  = lhi_m$retrowgt, 
+                     xtstep   = 10, cpal = lhi_col,
+                     cnames   = 14:50)
+
+# Women
+lhi_f         <- lhi_b[lhi_b$sex == "Female",]
+lhisq_f       <- seqdef(lhi_f[, 10:46], 
+                     alphabet = lhi_alph, 
+                     labels   = lhi_label, states = lhi_shrtlb, 
+#                    weights  = lhi_f$retrowgt, 
+                     xtstep   = 10, cpal = lhi_col,
+                     cnames   = 14:50)
+
+# length 37
+summary(lhisq_b) # 9161 seqs 4371 unique | weights . [.]
+summary(lhisq_m) # 4082 seqs  747 unique | weights . [.]
+summary(lhisq_f) # 5079 seqs 3723 unique | weights . [.]
+```
+
+# IV. Descriptive
+
+## 1 both
+
+### 1.1 distance cal, i-plot, dH-plot, c-s entropies, longitudinal indicators
+```{r}
+
+# distance calculation
+b_dist.ham      <- seqdist(lhisq_b, method = "HAM")
+#b_dist.ham_dim1 <- cmdscale(b_dist.ham,k=1)
+#saveRDS(b_dist.ham_dim1, "b_dist_ham_dim1.rds")
+b_dist.ham_dim1 <- readRDS("b_dist_ham_dim1.rds")
+
+# both - i-plot - start
+mypng(filename = "b_i_sta.png")
+seqplot(lhisq_b, type = "I" , main = "Individual Employment Trajectories from Age 14 to 50"  , xaxis = FALSE, yaxis = FALSE, ylab = "", xlab = "", with.legend = FALSE, sortv = "from.start")
+        # subtitle
+        mtext(side=3, line=0.2, at=18,        cex=0.8, "Women and Men")
+        # X- axis calibration
+        axis(1, at = final_ticks_i,      cex.axis=0.8, labels = c(14,20,25,30,35,40,45,50))
+        mtext(side=1, line=2.3,               cex=0.8, "Age")
+        # Y- axis calibration
+        axis(2, at = c(1,2000,4000,6000,8000,9185), cex.axis=0.8, label = c(1,2000,4000,6000,8000,9185), las = 1)
+        mtext(side=2, line=2.8,               cex=0.8, "Individuals")
+        # footnote
+        mtext(side=1, line=3.4, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Note: Each horizontal line traces an individual's employment states yearly. Colours indicate seven distinct economic statuses.")
+        mtext(side=1, line=4.1, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Data: ELSA Life History Interview, Waves 3 and 11 (N = 9,161). Sorted by the first dimension of the Hamming Distance matrix.")
+dev.off()
+
+# both - i-plot - Hamming
+mypng(filename = "b_i_ham.png")
+seqplot(lhisq_b, type = "I" , main = "Individual Employment Trajectories from Age 14 to 50"  , xaxis = FALSE, yaxis = FALSE, ylab = "", xlab = "", with.legend = FALSE, sortv = b_dist.ham_dim1)
+        # subtitle
+        mtext(side=3, line=0.2, at=18,        cex=0.8, "Women and Men")
+        # X- axis calibration
+        axis(1, at = final_ticks_i,      cex.axis=0.8, labels = c(14,20,25,30,35,40,45,50))
+        mtext(side=1, line=2.3,               cex=0.8, "Age")
+        # Y- axis calibration
+        axis(2, at = c(1,2000,4000,6000,8000,9185), cex.axis=0.8, label = c(1,2000,4000,6000,8000,9185), las = 1)
+        mtext(side=2, line=2.8,               cex=0.8, "Individuals")
+        # footnote
+        mtext(side=1, line=3.4, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Note: Each horizontal line traces an individual's employment states yearly. Colours indicate seven distinct economic statuses.")
+        mtext(side=1, line=4.1, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Data: ELSA Life History Interview, Waves 3 and 11 (N = 9,161). Sorted by the first dimension of the Hamming Distance matrix.")
+dev.off()
+
+
+# both - dH-plot
+mypng(filename = "b_dH.png")
+seqplot(lhisq_b, type = "dH" , main = "Employment State Distribution by Age", xaxis = FALSE, ylab = "", xlab = "", with.legend = FALSE)
+        # subtitle
+        mtext(side=3, line=0.3,               cex=0.8, "Women and Men")
+        # X- axis calibration
+        axis(1, at = final_ticks_d, labels = c(14,20,25,30,35,40,45,50))
+        mtext(side=1, line=2.3,               cex=0.8, "Age")
+        # Y- axis calibration
+        mtext(side=2, line=2.5,               cex=0.8, "Proportion")
+        # footnote
+        mtext(side=1, line=3.4, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Note: Bars display the proportion of individuals across economic states by age. The blue line shows standardised entropy, measuring heterogeneity.")
+        mtext(side=1, line=4.1, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Data: ELSA Life History Interview, Waves 3 and 11 (N = 9,161).")
+dev.off()
+
+# both - plotting multiple curves of cross-sectional entropies
+library(TraMineRextras)
+seqplot.tentrop(lhisq_b, group = lhi_b$y4b, main = "Cross-sectional entropy (by generation)" )
+
+# all - longitudinal indicators
+b_basic <- seqindic (lhisq_b, indic = "basic")
+b_divty <- seqindic (lhisq_b, indic = "diversity")
+b_cmplx <- seqindic (lhisq_b, indic = "complexity")
+
+# all - Box plots of longitudinal characteristics
+# mypng(filename = "longit_indicators_b.png")
+# par(mfrow = c(1,4), mar = c(1,4,2,2), oma = c(2,0,5,0))
+# boxplot(b_basic$Trans , main="Num of transitions",xlab="",ylab="",las=2)
+# boxplot(b_divty$Entr  , main="Entropy"           ,xlab="",ylab="",las=2)
+# boxplot(b_cmplx$Cplx  , main="Complexity"        ,xlab="",ylab="",las=2)
+# boxplot(b_cmplx$Turb2n, main="Turbulence"        ,xlab="",ylab="",las=2)
+# mtext("Longitudinal Characteristics of Employment Trajectories (Women and Men)", outer=TRUE, cex=1  , side=3, line=3)
+# mtext("trajectories covering ages 14-50"                               , outer=TRUE, cex=0.8, side=3, line=1)
+# mtext("Data: ELSA Life History Interview, Waves 3 and 11 (N = )." , outer=TRUE, cex=0.8, side=1, line=1, col="gray30")
+# dev.off()
+```
+
+### 1.2 by y4b
+```{r}
+# Box plots of longitudinal indicators by [y4b]
+mypng(filename = "b_longit_indic_by_y4b_box.png")
+par(mfrow = c(1,4), mar = c(5,4,2,2), oma = c(2,0,5,0))
+par(mfrow=c(1,4))
+boxplot(b_basic$Trans~lhi_b$y4b ,main="Num of transitions",xlab="",ylab="",las=2,cex.axis=0.7)
+boxplot(b_divty$Entr~lhi_b$y4b  ,main="Entropy"           ,xlab="",ylab="",las=2,cex.axis=0.7)
+boxplot(b_cmplx$Cplx~lhi_b$y4b  ,main="Complexity"        ,xlab="",ylab="",las=2,cex.axis=0.7)
+boxplot(b_cmplx$Turb2n~lhi_b$y4b,main="Turbulence"        ,xlab="",ylab="",las=2,cex.axis=0.7)
+mtext("Longitudinal Characteristics of Employment Trajectories (All)", outer=TRUE, cex=1  , side=3, line=3)
+mtext("(Trajectories covering ages 14-50)"                           , outer=TRUE, cex=0.8, side=3, line=1)
+mtext("Data: ELSA Life History Interview, Waves 3 and 11 (N = 9,161)", outer=TRUE, cex=0.8, side=1, line=1, col="gray30")
+dev.off()
+```
+
+## 2 female
+
+### 2.1 distance cal, i-plot, f-plot, dH-plot, c-s entropies
+```{r}
+# female - Distance Calculation
+f_dist.ham      <- seqdist(lhisq_f, method = "HAM")
+#f_dist.ham_dim1 <- cmdscale(f_dist.ham,k=1)
+#saveRDS(f_dist.ham_dim1, "f_dist_ham_dim1.rds")
+f_dist.ham_dim1 <- readRDS("f_dist_ham_dim1.rds")
+
+# female - i-plot - ham
+mypng(filename = "f_i_ham.png")
+seqplot(lhisq_f, type = "I" , main = "Individual Employment Trajectories from Age 14 to 50"  , xaxis = FALSE, yaxis = FALSE, ylab = "", xlab = "", with.legend = FALSE, sortv = f_dist.ham_dim1)
+        mtext(side=3, line=0.2, at=18,        cex=0.8, "Women")
+        axis(1, at = final_ticks_i,           cex.axis=0.8, labels = c(14,20,25,30,35,40,45,50))
+        mtext(side=1, line=2.3,               cex=0.8, "Age")
+        axis(2, at = c(1, 2000, 4000, 5089),  cex.axis=0.8, labels = c(1, 2000, 4000, 5089), las = 1)        
+        mtext(side=2, line=2.8,               cex=0.8, "Individuals")
+        mtext(side=1, line=3.4, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Note: Each horizontal line traces an individual's employment states yearly. Colours indicate seven distinct economic statuses.")
+        mtext(side=1, line=4.1, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Data: ELSA Life History Interview, Waves 3 and 11 (N = 5,079). Sorted by the first dimension of the Hamming Distance matrix.")
+dev.off()
+
+# female - i-plot - sta
+mypng(filename = "f_i_sta.png")
+seqplot(lhisq_f, type = "I" , main = "Individual Employment Trajectories from Age 14 to 50"  , xaxis = FALSE, yaxis = FALSE, ylab = "", xlab = "", with.legend = FALSE, sortv = "from.start")
+        mtext(side=3, line=0.2, at=18,        cex=0.8, "Women")
+        axis(1, at = final_ticks_i,           cex.axis=0.8, labels = c(14,20,25,30,35,40,45,50))
+        mtext(side=1, line=2.3,               cex=0.8, "Age")
+        axis(2, at = c(1, 2000, 4000, 5079),  cex.axis=0.8, labels = c(1, 2000, 4000, 5079), las = 1)        
+        mtext(side=2, line=2.8,               cex=0.8, "Individuals")
+        mtext(side=1, line=3.4, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Note: Each horizontal line traces an individual's employment states yearly. Colours indicate seven distinct economic statuses.")
+        mtext(side=1, line=4.1, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Data: ELSA Life History Interview, Waves 3 and 11 (N = 5,079). Sorted from the beginning.")
+dev.off()
+
+# female - f-plot
+# mypng(filename = "f_f_w3w11.png")
+# seqplot(lhisq_f, type = "f", main = "Top 10 Most Common Trajectories (Women)", xaxis = FALSE, ylab = "", xlab = "", idxs = 1:10, border = NA, with.legend = FALSE)
+#         axis(1, at = final_ticks_i, labels = c(14,20,25,30,35,40,45,50))
+#         mtext(side=1, line=2.5                              , "Age")
+#         mtext(side=2, line=2.5                              , "Cumulative %")
+#         mtext(side=1, line=2.5, at=5, cex=0.7, col="gray30", "Data: ELSA Life History Interview, Waves 3 and 11 (N = 5,079).")
+# dev.off()
+
+# female - c-s entropy calculation ===>>> 之后写进 final 的 excel 里
+# statedis_f <- seqstatd(lhisq_f)
+# write.csv(statedis_f$Frequencies, file = "statedis_f.csv")
+
+# female - dH-plot
+mypng(filename = "f_dH.png")
+seqplot(lhisq_f, type = "dH" , main = "Employment State Distribution by Age", xaxis = FALSE, ylab = "", xlab = "", with.legend = FALSE)
+        mtext(side=3, line=0.3,               cex=0.8, "Women")
+        axis(1, at = final_ticks_d, labels = c(14,20,25,30,35,40,45,50))
+        mtext(side=1, line=2.3,               cex=0.8, "Age")
+        mtext(side=2, line=2.5,               cex=0.8, "Proportion")
+        mtext(side=1, line=3.4, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Note: Bars display the proportion of individuals across economic states by age. The blue line shows standardised entropy, measuring heterogeneity.")
+        mtext(side=1, line=4.1, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Data: ELSA Life History Interview, Waves 3 and 11 (N = 5,079).")
+dev.off()
+```
+
+### 2.2 by y4b (c-s entropies, longitudinal indicators, transition prob)
+```{r}
+# female - plotting multiple curves of cross-sectional entropies
+library(TraMineRextras)
+seqplot.tentrop(lhisq_f, group = lhi_f$y4b, main = "Cross-sectional Characteristics of Employment Trajectories (Women)" , with.legend = FALSE)
+seqplot.tentrop(lhisq_f, group = lhi_f$y4b, main = "Cross-sectional Characteristics of Employment Trajectories (Women)")
+
+# female - longitudinal indicators
+f_basic <- seqindic (lhisq_f, indic = "basic")
+f_divty <- seqindic (lhisq_f, indic = "diversity")
+f_cmplx <- seqindic (lhisq_f, indic = "complexity")
+
+# female - Box plots of longitudinal characteristics by [y4b]
+mypng(filename = "f_longit_indic_by_y4b_box.png")
+par(mfrow=c(1,4), mar = c(5,4,2,2), oma = c(2,0,5,0))
+par(mfrow=c(1,4))
+boxplot(f_basic$Trans~lhi_f$y4b ,main="Num of transitions",xlab="",ylab="",las=2,cex.axis=0.7)
+boxplot(f_divty$Entr~lhi_f$y4b  ,main="Entropy"           ,xlab="",ylab="",las=2,cex.axis=0.7)
+boxplot(f_cmplx$Cplx~lhi_f$y4b  ,main="Complexity"        ,xlab="",ylab="",las=2,cex.axis=0.7)
+boxplot(f_cmplx$Turb2n~lhi_f$y4b,main="Turbulence"        ,xlab="",ylab="",las=2,cex.axis=0.7)
+mtext("Longitudinal Characteristics of Employment Trajectories (Women)", outer=TRUE, cex=1  , side=3, line=3)
+mtext("Trajectories covering ages 14-50"                               , outer=TRUE, cex=0.6, side=3, line=1)
+mtext("Data: ELSA Life History Interview, Wave 3 and 11"               , outer=TRUE, cex=0.6, side=1, line=1, col="gray30")
+dev.off()
+
+# female 0 - transition probabilities (Markov Chain of order 1)
+f_transrate_by_y4b_tbl         <- by(lhisq_f, lhi_f$y4b, seqtrate)
+print(f_transrate_by_y4b_tbl)
+library(haven)
+flat_matrix         <- t(sapply(f_transrate_by_y4b_tbl, function(mat) as.vector(t(mat))))
+tr_df               <- data.frame(y4b = rownames(flat_matrix), flat_matrix, stringsAsFactors = FALSE)
+states              <- c("FT", "PT", "Ed", "Un", "Ca", "Re", "Ot")
+colnames(tr_df)[-1] <- paste0("tr_", rep(states, each = 7), "_", rep(states, 7))
+lhi_f_transrates    <- merge(lhi_f, tr_df, by = "y4b", all.x = TRUE)
+write_dta(lhi_f_transrates, "f_transrate_4082indiv.dta")
+```
+
+## 3 male
+
+### 3.1 distance cal, i-plot, f-plot, dH-plot, c-s entropies
+```{r}
+# male - Distance Calculation
+m_dist.ham      <- seqdist(lhisq_m, method = "HAM")
+#m_dist.ham_dim1 <- cmdscale(m_dist.ham,k=1)
+#saveRDS(m_dist.ham_dim1, "m_dist_ham_dim1.rds")
+m_dist.ham_dim1 <- readRDS("m_dist_ham_dim1.rds")
+
+# male - i-plot - ham
+mypng(filename = "m_i_ham.png")
+seqplot(lhisq_m, type = "I" , main = "Individual Employment Trajectories from Age 14 to 50"  , xaxis = FALSE, yaxis = FALSE, ylab = "", xlab = "", with.legend = FALSE, sortv = m_dist.ham_dim1)
+        mtext(side=3, line=0.2, at=18,        cex=0.8, "Men")
+        axis(1, at = final_ticks_i,           cex.axis=0.8, labels = c(14,20,25,30,35,40,45,50))
+        mtext(side=1, line=2.3,               cex=0.8, "Age")
+        axis(2, at = c(1, 2000, 4096),   cex.axis=0.8, labels = c(1, 2000, 4096), las = 1)        
+        mtext(side=2, line=2.8,               cex=0.8, "Individuals")
+        mtext(side=1, line=3.4, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Note: Each horizontal line traces an individual's employment states yearly. Colours indicate seven distinct economic statuses.")
+        mtext(side=1, line=4.1, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Data: ELSA Life History Interview, Waves 3 and 11 (N = 4,082). Sorted by the first dimension of the Hamming Distance matrix.")
+dev.off()
+
+# male - i-plot - sta
+mypng(filename = "m_i_sta.png")
+seqplot(lhisq_m, type = "I" , main = "Individual Employment Trajectories from Age 14 to 50"  , xaxis = FALSE, yaxis = FALSE, ylab = "", xlab = "", with.legend = FALSE, sortv = "from.start")
+        mtext(side=3, line=0.2, at=18,        cex=0.8, "Men")
+        axis(1, at = final_ticks_i,           cex.axis=0.8, labels = c(14,20,25,30,35,40,45,50))
+        mtext(side=1, line=2.3,               cex=0.8, "Age")
+        axis(2, at = c(1, 2000, 4096),   cex.axis=0.8, labels = c(1, 2000, 4096), las = 1)        
+        mtext(side=2, line=2.8,               cex=0.8, "Individuals")
+        mtext(side=1, line=3.4, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Note: Each horizontal line traces an individual's employment states yearly. Colours indicate seven distinct economic statuses.")
+        mtext(side=1, line=4.1, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Data: ELSA Life History Interview, Waves 3 and 11 (N = 4,082). Sorted from the beginning.")
+dev.off()
+
+# male - f-plot
+# mypng(filename = "m_m_w3w11.png")
+# seqplot(lhisq_m, type = "f", main = "Top 10 Most Common Trajectories (Men)", xaxis = FALSE, ylab = "", xlab = "", idxs = 1:10, border = NA, with.legend = FALSE)
+#         axis(1, at = final_ticks_i, labels = c(14,20,25,30,35,40,45,50))
+#         mtext(side=1, line=2.5                              , "Age")
+#         mtext(side=2, line=2.5                              , "Cumulative %")
+#         mtext(side=1, line=2.5, at=5, cex=0.7, col="gray30", "Data: ELSA Life History Interview, Waves 3 and 11 (N = 4,082).")
+# dev.off()
+
+# male - c-s entropy calculation
+statedis_m <- seqstatd(lhisq_m)
+write.csv(statedis_m$Frequencies, file = "statedis_m.csv")
+
+# male - dH-plot
+mypng(filename = "m_dH.png")
+seqplot(lhisq_m, type = "dH" , main = "Employment State Distribution by Age", xaxis = FALSE, ylab = "", xlab = "", with.legend = FALSE)
+        mtext(side=3, line=0.3,               cex=0.8, "Men")
+        axis(1, at = final_ticks_d, labels = c(14,20,25,30,35,40,45,50))
+        mtext(side=1, line=2.3,               cex=0.8, "Age")
+        mtext(side=2, line=2.5,               cex=0.8, "Proportion")
+        mtext(side=1, line=3.4, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Note: Bars display the proportion of individuals across economic states by age. The blue line shows standardised entropy, measuring heterogeneity.")
+        mtext(side=1, line=4.1, at=-5, adj=0, cex=0.50, col="gray30", 
+              "Data: ELSA Life History Interview, Waves 3 and 11 (N = 4,082).")
+dev.off()
+```
+
+### 3.2 by y4b (c-s entropies, longitudinal indicators, transition prob)
+```{r}
+# male - plotting multiple curves of cross-sectional entropies
+library(TraMineRextras)
+seqplot.tentrop(lhisq_m, group = lhi_m$y4b, main = "Cross-sectional Characteristics of Employment Trajectories (Men)"   , with.legend = FALSE)
+seqplot.tentrop(lhisq_m, group = lhi_m$y4b, main = "Cross-sectional Characteristics of Employment Trajectories (Men)")
+
+# male - longitudinal indicators
+m_basic <- seqindic (lhisq_m, indic = "basic")
+m_divty <- seqindic (lhisq_m, indic = "diversity")
+m_cmplx <- seqindic (lhisq_m, indic = "complexity")
+
+# male - Box plots of longitudinal characteristics by [y4b]
+mypng(filename = "m_longit_indic_by_y4b_box.png")
+par(mfrow = c(1,4), mar = c(5,4,2,2), oma = c(2,0,5,0))
+par(mfrow=c(1,4))
+boxplot(m_basic$Trans~lhi_m$y4b ,main="Num of transitions",xlab="",ylab="",las=2,cex.axis=0.7)
+boxplot(m_divty$Entr~lhi_m$y4b  ,main="Entropy"           ,xlab="",ylab="",las=2,cex.axis=0.7)
+boxplot(m_cmplx$Cplx~lhi_m$y4b  ,main="Complexity"        ,xlab="",ylab="",las=2,cex.axis=0.7)
+boxplot(m_cmplx$Turb2n~lhi_m$y4b,main="Turbulence"        ,xlab="",ylab="",las=2,cex.axis=0.7)
+mtext("Longitudinal Characteristics of Employment Trajectories (Men)", outer=TRUE, cex=1  , side=3, line=3)
+mtext("(Trajectories covering ages 14-50)"                           , outer=TRUE, cex=0.6, side=3, line=1)
+mtext("Data: ELSA Life History Interview, Waves 3 and 11 (N = 4,082)" , outer=TRUE, cex=0.6, side=1, line=1, col="gray30")
+dev.off()
+
+# male 0 - transition probabilities (Markov Chain of order 1)
+m_transrate_by_y4b_tbl         <- by(lhisq_m, lhi_m$y4b, seqtrate)
+print(m_transrate_by_y4b_tbl)
+library(haven)
+flat_matrix         <- t(sapply(m_transrate_by_y4b_tbl, function(mat) as.vector(t(mat))))
+tr_df               <- data.frame(y4b = rownames(flat_matrix), flat_matrix, stringsAsFactors = FALSE)
+states              <- c("FT", "PT", "Ed", "Un", "Ca", "Re", "Ot")
+colnames(tr_df)[-1] <- paste0("tr_", rep(states, each = 7), "_", rep(states, 7))
+lhi_m_transrates    <- merge(lhi_m, tr_df, by = "y4b", all.x = TRUE)
+write_dta(lhi_m_transrates, "m_transrate_5079indivs.dta")
+```
+
+
+# V. Distance Matrix
+## 1. all
+## 2. female
+```{r Hamming}
+# f_dist.ham      <- seqdist(lhisq_f, method = "HAM")
+# f_dist.ham_dim1 <- cmdscale(f_dist.ham,k=1)
+# saveRDS(f_dist.ham_dim1, "f_dist_ham_dim1.rds")
+# f_dist.ham_dim1 <- readRDS("f_dist_ham_dim1.rds")
+```
+## 3. male
+```{r Hamming}
+# m_dist.ham      <- seqdist(lhisq_m, method = "HAM")
+# m_dist.ham_dim1 <- cmdscale(m_dist.ham,k=1)
+# saveRDS(m_dist.ham_dim1, "m_dist_ham_dim1.rds")
+# m_dist.ham_dim1 <- readRDS("m_dist_ham_dim1.rds")
+```
+
+# VI. Cluster Analysis
+```{r cluster analysis notes}
+# Cluster Quality Indicators
+# Two algorithm
+  # Distance Measure: seqdist(), method = "HAM" "OM" "LCS"
+  # Clustering Algorithm: hclust() wcKMedRange(), method = "ward.D" "PAM"
+# cluster quality measures/indicators (CQI) can be used to compare
+  # 1) the best *clustering algorithm*, with the same distance measure algorithm
+  # 2) the best *number of groups*, with the same distance & clustering algorithm
+# Interpretation
+  # Measure the strength of the clustering structure in the sample.
+  # only indicative, no clear thresholds & small differences are not meaningful & insufficient to validate the results => CQI are only descriptive!
+```
+
+## 1. all
+
+## 2. female
+
+### 2.1 Hierarchical clustering
+
+```{r ward.D}
+# algorithms: ward.D
+library(fastcluster)
+f_hc.wardd <- hclust(as.dist(f_dist.ham), method = "ward.D")
+
+# Retrieve hc membership (also compute CQI automatically)
+library(WeightedCluster)
+f_hr_clus <- as.clustrange(f_hc.wardd, diss = f_dist.ham, ncluster = 15)
+
+# Visulise hr clusters
+#seqplot(lhisq_f, type = "d", group = f_hr_clus$clustering$cluster2, border = NA, main = "clusters", rows = 1, cols = 2, with.legend = FALSE)
+#seqplot(lhisq_f, type = "d", group = f_hr_clus$clustering$cluster3, border = NA, main = "clusters", rows = 2, cols = 2)
+#seqplot(lhisq_f, type = "d", group = f_hr_clus$clustering$cluster4, border = NA, main = "clusters", rows = 2, cols = 2, with.legend = FALSE)
+#seqplot(lhisq_f, type = "d", group = f_hr_clus$clustering$cluster5, border = NA, main = "clusters", rows = 2, cols = 3)
+#seqplot(lhisq_f, type = "d", group = f_hr_clus$clustering$cluster6, border = NA, main = "clusters", rows = 2, cols = 3, with.legend = FALSE)
+#seqplot(lhisq_f, type = "d", group = f_hr_clus$clustering$cluster7, border = NA, main = "clusters", rows = 2, cols = 4)
+#seqplot(lhisq_f, type = "d", group = f_hr_clus$clustering$cluster8, border = NA, main = "clusters", rows = 2, cols = 4, with.legend = FALSE)
+#seqplot(lhisq_f, type = "d", group = f_hr_clus$clustering$cluster9, border = NA, main = "clusters", rows = 2, cols = 5)
+#seqplot(lhisq_f, type = "d", group = f_hr_clus$clustering$cluster10, border = NA, main = "clusters", rows = 2, cols = 5, with.legend = FALSE)
+#table  (f_hr_clus$clustering$cluster4, f_hr_clus$clustering$cluster5)
+
+# Create a factor & Interpret
+#hr_clus6.labels  <- c("gp1", "gp2","gp3", "gp4", "gp5", "gp6")
+#lhisq_f$hr_clus6 <- factor(f_hr_clus$clustering$cluster6, levels = c(1, 2, 3, 4, 5, 6), labels = hr_clus6.labels)
+
+#seqplot(lhisq_f, type = "I", group = lhisq_f$hr_clus6, sortv = "from.end", rows = 2, cols = 3, with.legend = FALSE) # Index plots
+```
+
+### 2.2 Partioning Around Medoids, initialised using hierarchical clustering
+
+```{r PAM}
+# Partitioning, also compute CQI automatically
+#f_PAM <- wcKMedRange(f_dist.ham, kvals = 2:15, initialclust = f_hc.wardd)
+#saveRDS(f_PAM, "f_PAM.rds")
+f_PAM <- readRDS("f_PAM.rds")
+# Retrieve PAM membership & Creat a factor & Interpret
+# Visualise PAM clusters
+```
+
+```{r CQI (hr hr+PAM)}
+# Computing CQI (as.clustrange & wcKMedRange automatically compute different cluster quality measures)
+
+# Plotting and exact number
+#plot(f_hr_clus , stat = "all", norm = "zscore", lwd = 2)
+#plot(f_hr_clus , stat = "all", norm = "zscore", lwd = 2, withlegend = FALSE)
+plot(f_PAM     , stat = "all", norm = "zscore", lwd = 2)
+plot(f_PAM     , stat = "all", norm = "zscore", lwd = 2, withlegend = FALSE)
+print(f_PAM$stats)
+View(f_PAM$stats)
+summary(f_PAM, max.rank = 3) # 每个指标排名前三的 N 及取值  
+
+# (Average) Silhouette Width (ASW,ASWw) by group
+f_PAM_clus7_CQI <- wcClusterQuality(f_dist.ham, f_PAM$clustering$cluster7)
+f_PAM_clus7_CQI$ASW
+```
+
+```{r OLD Retrieve PAM membership & Creat a factor & Interpret, include = FALSE}
+pam_clus3.labels    <- c("Group 1 (%)", 
+                         "Group 2 (%)", 
+                         "Group 3 (%)")
+pam_result_vector_3 <- f_PAM$clustering$cluster3
+medoid_ids_3        <- unique(pam_result_vector_3)
+lhi_f$PAM_clus3   <- factor(pam_result_vector_3, levels = medoid_ids_3, labels = pam_clus3.labels)
+PAM_clus3_ordered   <- c("Group 1 (%)", 
+                         "Group 2 (%)",
+                         "Group 3 (%)")
+lhi_f$PAM_clus3   <- factor(lhi_f$PAM_clus3  , levels = PAM_clus3_ordered)
+
+pam_clus4.labels    <- c("Group 1 (%)", 
+                         "Group 2 (%)", 
+                         "Group 3 (%)", 
+                         "Group 4 (%)")
+pam_result_vector_4 <- f_PAM$clustering$cluster4
+medoid_ids_4        <- unique(pam_result_vector_4)
+lhi_f$PAM_clus4   <- factor(pam_result_vector_4, levels = medoid_ids_4, labels = pam_clus4.labels)
+PAM_clus4_ordered   <- c("Group 1 (%)", 
+                         "Group 2 (%)",
+                         "Group 3 (%)",
+                         "Group 4 (%)")
+lhi_f$PAM_clus4   <- factor(lhi_f$PAM_clus4  , levels = PAM_clus4_ordered)
+
+pam_clus5.labels    <- c("Group 1 (%)", 
+                         "Group 2 (%)", 
+                         "Group 3 (%)", 
+                         "Group 4 (%)", 
+                         "Group 5 (%)")
+pam_result_vector_5 <- f_PAM$clustering$cluster5
+medoid_ids_5        <- unique(pam_result_vector_5)
+lhi_f$PAM_clus5   <- factor(pam_result_vector_5, levels = medoid_ids_5, labels = pam_clus5.labels)
+PAM_clus5_ordered   <- c("Group 1 (%)", 
+                         "Group 2 (%)",
+                         "Group 3 (%)",
+                         "Group 4 (%)",
+                         "Group 5 (%)")
+lhi_f$PAM_clus5   <- factor(lhi_f$PAM_clus5  , levels = PAM_clus5_ordered)
+
+pam_clus6.labels    <- c("Group 1 (%)", 
+                         "Group 2 (%)", 
+                         "Group 3 (%)", 
+                         "Group 4 (%)", 
+                         "Group 5 (%)", 
+                         "Group 6 (%)")
+pam_result_vector_6 <- f_PAM$clustering$cluster6
+medoid_ids_6        <- unique(pam_result_vector_6)
+lhi_f$PAM_clus6   <- factor(pam_result_vector_6, levels = medoid_ids_6, labels = pam_clus6.labels)
+PAM_clus6_ordered   <- c("Group 1 (%)", 
+                         "Group 2 (%)",
+                         "Group 3 (%)",
+                         "Group 4 (%)",
+                         "Group 5 (%)",
+                         "Group 6 (%)")
+lhi_f$PAM_clus6   <- factor(lhi_f$PAM_clus6  , levels = PAM_clus6_ordered)
+
+pam_clus7.labels    <- c("Group 1 (%)", 
+                         "Group 2 (%)", 
+                         "Group 3 (%)", 
+                         "Group 4 (%)", 
+                         "Group 5 (%)", 
+                         "Group 6 (%)", 
+                         "Group 7 (%)")
+pam_result_vector_7 <- f_PAM$clustering$cluster7
+medoid_ids_7        <- unique(pam_result_vector_7)
+lhi_f$PAM_clus7   <- factor(pam_result_vector_7, levels = medoid_ids_7, labels = pam_clus7.labels)
+PAM_clus7_ordered   <- c("Group 1 (%)", 
+                         "Group 2 (%)",
+                         "Group 3 (%)",
+                         "Group 4 (%)",
+                         "Group 5 (%)",
+                         "Group 6 (%)",
+                         "Group 7 (%)")
+lhi_f$PAM_clus7   <- factor(lhi_f$PAM_clus7  , levels = PAM_clus7_ordered)
+
+pam_clus8.labels    <- c("Group 1 (%)", 
+                         "Group 2 (%)", 
+                         "Group 3 (%)",
+                         "Group 4 (%)", 
+                         "Group 5 (%)", 
+                         "Group 6 (%)", 
+                         "Group 7 (%)",
+                         "Group 8 (%)")
+pam_result_vector_8 <- f_PAM$clustering$cluster8
+medoid_ids_8        <- unique(pam_result_vector_8)
+lhi_f$PAM_clus8   <- factor(pam_result_vector_8, levels = medoid_ids_8, labels = pam_clus8.labels)
+PAM_clus8_ordered   <- c("Group 1 (%)", 
+                         "Group 2 (%)",
+                         "Group 3 (%)",
+                         "Group 4 (%)",
+                         "Group 5 (%)",
+                         "Group 6 (%)",
+                         "Group 7 (%)",
+                         "Group 8 (%)")
+lhi_f$PAM_clus8   <- factor(lhi_f$PAM_clus8  , levels = PAM_clus8_ordered)
+
+pam_clus9.labels    <- c("Group 1 (%)", 
+                         "Group 2 (%)", 
+                         "Group 3 (%)", 
+                         "Group 4 (%)", 
+                         "Group 5 (%)", 
+                         "Group 6 (%)", 
+                         "Group 7 (%)",
+                         "Group 8 (%)",
+                         "Group 9 (%)")
+pam_result_vector_9 <- f_PAM$clustering$cluster9
+medoid_ids_9        <- unique(pam_result_vector_9)
+lhi_f$PAM_clus9   <- factor(pam_result_vector_9, levels = medoid_ids_9, labels = pam_clus9.labels)
+PAM_clus9_ordered   <- c("Group 1 (%)",
+                         "Group 2 (%)",
+                         "Group 3 (%)",
+                         "Group 4 (%)",
+                         "Group 5 (%)",
+                         "Group 6 (%)",
+                         "Group 7 (%)",
+                         "Group 8 (%)",
+                         "Group 9 (%)")
+lhi_f$PAM_clus9   <- factor(lhi_f$PAM_clus9  , levels = PAM_clus9_ordered)
+```
+
+```{r NEW Retrieve PAM membership & Creat a factor & Interpret}
+process_pam_clusters <- function(df, pam_obj, k_min = 3, k_max = 9) {
+  summary_list <- list()
+  
+  for (k in k_min:k_max) {
+    col_name <- paste0("cluster", k)
+    pam_vec <- pam_obj$clustering[[col_name]]
+    
+    counts <- table(pam_vec)
+    pcts <- round(100 * counts / sum(counts), 1)
+    
+    group_nums <- seq_along(counts)
+    new_labels <- sprintf("Group %d (%.1f%%)", group_nums, pcts)
+    
+    target_col <- paste0("PAM_clus", k)
+    df[[target_col]] <- factor(pam_vec, levels = names(counts), labels = new_labels)
+    
+    summary_list[[k]] <- data.frame(
+      k_solution = paste("k =", k),
+      Group = paste("Group", group_nums),
+      Count = as.integer(counts),
+      Proportion = sprintf("%.1f%%", pcts)
+    )
+  }
+  
+  summary_table <- do.call(rbind, summary_list)
+  rownames(summary_table) <- NULL
+  return(list(dataset = df, summary = summary_table))
+}
+
+# 2. 定义辅助排序函数 (用于后续自定义 seqplot 的呈现位置)
+reorder_pam_levels <- function(factor_column, new_order) {
+  current_levels <- levels(factor_column)
+  updated_factor <- factor(factor_column, levels = current_levels[new_order])
+  return(updated_factor)
+}
+
+# 3. 自动处理女性数据 (lhi_f)
+pam_clus_numper_f <- process_pam_clusters(df = lhi_f, pam_obj = f_PAM, k_min = 3, k_max = 9)
+lhi_f             <- pam_clus_numper_f$dataset
+
+# 4. 自动处理男性与合并数据 (当前被注释。当您载入了 m_PAM 与 b_PAM 后，可取消注释并运行)
+# result_m <- process_pam_clusters(df = lhi_m, pam_obj = m_PAM, k_min = 3, k_max = 9)
+# lhi_m <- result_m$dataset
+# result_b <- process_pam_clusters(df = lhi_b, pam_obj = b_PAM, k_min = 3, k_max = 9)
+# lhi_b <- result_b$dataset
+
+# 5. 自定义绘图顺序 (按需使用)
+# 默认情况已自动排序为 Group 1, Group 2, Group 3...
+# 若需针对特定 K 值更改图像位置，请在此处调用 reorder_pam_levels。
+# 示例: 将 lhi_f 中 K=4 的分组顺序调整为 4, 1, 2, 3
+# lhi_f$PAM_clus4 <- reorder_pam_levels(lhi_f$PAM_clus4, new_order = c(4, 1, 2, 3))
+
+pam_clus_numper_f$summary
+View(pam_clus_numper_f$summary)
+```
+
+```{r OLD Visualise PAM clusters}
+f_dist.ham_dim1 <- readRDS("f_dist_ham_dim1.rds")
+s               <- f_dist.ham_dim1
+#seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus3, rows = 2, cols = 2)
+seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus3, rows = 2, cols = 3, border = NA       , ylab = "", with.legend = FALSE)
+seqplot(lhisq_f, type = "I", group = lhi_f$PAM_clus3, rows = 2, cols = 3, sortv = s, ylab = "", with.legend = FALSE)
+#seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus4, rows = 2, cols = 2                               , with.legend = FALSE)
+seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus4, rows = 2, cols = 3, border = NA       , ylab = "", with.legend = FALSE)
+seqplot(lhisq_f, type = "I", group = lhi_f$PAM_clus4, rows = 2, cols = 3, sortv = s, ylab = "", with.legend = FALSE)
+#seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus5, rows = 2, cols = 3)
+seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus5, rows = 2, cols = 3, border = NA       , ylab = "", cex.axis = 0.91)
+seqplot(lhisq_f, type = "I", group = lhi_f$PAM_clus5, rows = 2, cols = 3, sortv = s, ylab = "")
+#seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus6, rows = 2, cols = 3                               , with.legend = FALSE)
+seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus6, rows = 2, cols = 3, border = NA       , ylab = "", cex.axis = 0.91, with.legend = FALSE)
+seqplot(lhisq_f, type = "I", group = lhi_f$PAM_clus6, rows = 2, cols = 3, sortv = s, ylab = "", with.legend = FALSE)
+#seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus7, rows = 2, cols = 4)
+seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus7, rows = 2, cols = 4, border = NA       , ylab = "", with.legend = FALSE)
+seqplot(lhisq_f, type = "I", group = lhi_f$PAM_clus7, rows = 2, cols = 4, sortv = s, ylab = "", with.legend = FALSE)
+#seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus8, rows = 2, cols = 4                               , with.legend = FALSE)
+seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus8, rows = 2, cols = 4, border = NA       , ylab = "", with.legend = FALSE)
+seqplot(lhisq_f, type = "I", group = lhi_f$PAM_clus8, rows = 2, cols = 4, sortv = s, ylab = "", with.legend = FALSE)
+#seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus9, rows = 2, cols = 4, border = NA                  , with.legend = FALSE)
+seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus9, rows = 2, cols = 4                               , with.legend = FALSE)
+seqplot(lhisq_f, type = "I", group = lhi_f$PAM_clus9, rows = 2, cols = 4, sortv = s         , ylab = "", with.legend = FALSE)
+# seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus9, rows = 3, cols = 3, border = NA       , ylab = "", with.legend = FALSE)
+# seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus9, rows = 3, cols = 3,                   , ylab = "", with.legend = FALSE)
+# seqplot(lhisq_f, type = "I", group = lhi_f$PAM_clus9, rows = 3, cols = 3, sortv = s         , ylab = "", with.legend = FALSE)
+```
+
+```{r NEW Visualise PAM clusters}
+f_dist.ham_dim1 <- readRDS("f_dist_ham_dim1.rds")
+s               <- f_dist.ham_dim1
+
+# 1. 循环输出 k=3 到 k=8 的组合图（统一使用 2x4 结构）
+for (k in 3:8) {
+  current_cex <- if(k %in% c(5, 6)) 0.91 else 1.0
+  current_group <- lhi_f[[paste0("PAM_clus", k)]]
+  
+  # 导出并显示 d-plot
+  mypng(filename = sprintf("f_clu_%d_d.png", k))
+  seqplot(lhisq_f, type = "d", group = current_group, rows = 2, cols = 4, 
+          border = NA, ylab = "", cex.axis = current_cex, with.legend = FALSE)
+  dev.off()
+  seqplot(lhisq_f, type = "d", group = current_group, rows = 2, cols = 4, 
+          border = NA, ylab = "", cex.axis = current_cex, with.legend = FALSE)
+  
+  # 导出并显示 i-plot
+  mypng(filename = sprintf("f_clu_%d_i.png", k))
+  seqplot(lhisq_f, type = "I", group = current_group, rows = 2, cols = 4, 
+          sortv = s, ylab = "", cex.axis = current_cex, with.legend = FALSE)
+  dev.off()
+  seqplot(lhisq_f, type = "I", group = current_group, rows = 2, cols = 4, 
+          sortv = s, ylab = "", cex.axis = current_cex, with.legend = FALSE)
+}
+
+# 2. 补充输出原代码中额外指定的 k=8 从头排序索引图
+mypng(filename = "f_clu_8_i_from_start.png")
+seqplot(lhisq_f, type = "I", group = lhi_f$PAM_clus8, rows = 2, cols = 4, 
+        sortv = "from.start", ylab = "", with.legend = FALSE)
+dev.off()
+seqplot(lhisq_f, type = "I", group = lhi_f$PAM_clus8, rows = 2, cols = 4, 
+        sortv = "from.start", ylab = "", with.legend = FALSE)
+
+
+# 3. 特殊处理 k=9 的拆分逻辑（同样保持 2x4 结构）
+current_group_9 <- lhi_f$PAM_clus9
+levs_9          <- levels(current_group_9)
+
+# Part 1: 前 8 个 Group (刚好填满 2x4 网格)
+idx_p1 <- current_group_9 %in% levs_9[1:8]
+g_p1   <- factor(current_group_9[idx_p1], levels = levs_9[1:8])
+
+# 导出并显示 f_clu_9_part1_d
+mypng(filename = "f_clu_9_part1_d.png")
+seqplot(lhisq_f[idx_p1, ], type = "d", group = g_p1, rows = 2, cols = 4, 
+        border = NA, ylab = "", cex.axis = 1.0, with.legend = FALSE)
+dev.off()
+seqplot(lhisq_f[idx_p1, ], type = "d", group = g_p1, rows = 2, cols = 4, 
+        border = NA, ylab = "", cex.axis = 1.0, with.legend = FALSE)
+
+# 导出并显示 f_clu_9_part1_i
+mypng(filename = "f_clu_9_part1_i.png")
+seqplot(lhisq_f[idx_p1, ], type = "I", group = g_p1, rows = 2, cols = 4, 
+        sortv = s[idx_p1], ylab = "", cex.axis = 1.0, with.legend = FALSE)
+dev.off()
+seqplot(lhisq_f[idx_p1, ], type = "I", group = g_p1, rows = 2, cols = 4, 
+        sortv = s[idx_p1], ylab = "", cex.axis = 1.0, with.legend = FALSE)
+
+
+# Part 2: 只有 Group 9
+idx_p2 <- current_group_9 == levs_9[9]
+g_p2   <- factor(current_group_9[idx_p2], levels = levs_9[9])
+
+# 导出并显示 f_clu_9_part2_d
+mypng(filename = "f_clu_9_part2_d.png")
+seqplot(lhisq_f[idx_p2, ], type = "d", group = g_p2, rows = 2, cols = 4, 
+        border = NA, ylab = "", cex.axis = 1.0, with.legend = FALSE)
+dev.off()
+seqplot(lhisq_f[idx_p2, ], type = "d", group = g_p2, rows = 2, cols = 4, 
+        border = NA, ylab = "", cex.axis = 1.0, with.legend = FALSE)
+
+# 导出并显示 f_clu_9_part2_i
+mypng(filename = "f_clu_9_part2_i.png")
+seqplot(lhisq_f[idx_p2, ], type = "I", group = g_p2, rows = 2, cols = 4, 
+        sortv = s[idx_p2], ylab = "", cex.axis = 1.0, with.legend = FALSE)
+dev.off()
+seqplot(lhisq_f[idx_p2, ], type = "I", group = g_p2, rows = 2, cols = 4, 
+        sortv = s[idx_p2], ylab = "", cex.axis = 1.0, with.legend = FALSE)
+```
+
+```{r 9 cluster solution layout 2x4}
+# 1. 学术标签:严格按 Group 1 至 9 的原始顺序,格式 "命名 (%)"
+labels_9clus <- c(
+  "FT (26.6%)",          # 1
+  "FT-C (15.9%)",        # 2
+  "Edu-FT (12.2%)",      # 3
+  "FT-earlyPT (10.0%)",  # 4
+  "FT-PT-FT (5.5%)",     # 5
+  "FT-C-PT (11.5%)",     # 6
+  "FT-latePT (8.0%)",    # 7
+  "FT-C-FT (8.5%)",      # 8
+  "Other (1.7%)"         # 9
+)
+
+# 2. 提取中心点 ID 并新建排版专用变量
+medoid_ids_clus9_layout <- sort(unique(f_PAM$clustering$cluster9))
+
+lhi_f$PAM_clus9_layout <- factor(f_PAM$clustering$cluster9,
+                                 levels = medoid_ids_clus9_layout,
+                                 labels = labels_9clus)
+
+# 3. 重排因子水平以匹配目标 2x4 布局
+#    上排: 3, 1, 5, 4   下排: 2, 8, 6, 7
+#    第 9 个 (Other) 超出 2x4=8 格,会自动分页绘制在下一张图
+lhi_f$PAM_clus9_layout <- factor(lhi_f$PAM_clus9_layout, levels = labels_9clus[c(3, 1, 5, 4, 2, 8, 6, 7, 9)])
+
+# 4. 生成图表
+seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus9_layout, rows = 2, cols = 2, ylab = "", with.legend = FALSE)
+seqplot(lhisq_f, type = "I", group = lhi_f$PAM_clus9_layout, rows = 2, cols = 2, sortv = s, ylab = "", with.legend = FALSE)
+seqplot(lhisq_f, type = "d", group = lhi_f$PAM_clus9_layout, rows = 2, cols = 4, ylab = "", with.legend = FALSE)
+seqplot(lhisq_f, type = "I", group = lhi_f$PAM_clus9_layout, rows = 2, cols = 4, sortv = s, ylab = "", with.legend = FALSE)
+```
+
+```{r i/d-plot by y4b}
+seqplot(lhisq_f, type = "I" , main = "i-plot women"  , yaxis = FALSE, ylab = "", xlab = "", group = lhi_f$y4b, with.legend = FALSE, sortv = f_dist.ham_dim1)
+
+seqplot(lhisq_f, type = "dH" , main = "dH-plot women"  , yaxis = FALSE, ylab = "", xlab = "", group = lhi_f$y4b, with.legend = FALSE)
+
+```
+```
+
+
+## 3. male
+
+### 3.1 Hierarchical clustering
+
+```{r ward.D}
+# algorithms: ward.D
+library(fastcluster)
+m_hc.wardd <- hclust(as.dist(m_dist.ham), method = "ward.D")
+
+# Retrieve hc membership (also compute CQI automatically)
+library(WeightedCluster)
+m_hr_clus <- as.clustrange(m_hc.wardd, diss = m_dist.ham, ncluster = 15)
+
+# Visulise hr clusters
+#seqplot(lhisq_m, type = "d", group = m_hr_clus$clustering$cluster2, border = NA, main = "clusters", rows = 1, cols = 2, with.legend = FALSE)
+#seqplot(lhisq_m, type = "d", group = m_hr_clus$clustering$cluster3, border = NA, main = "clusters", rows = 2, cols = 2)
+#seqplot(lhisq_m, type = "d", group = m_hr_clus$clustering$cluster4, border = NA, main = "clusters", rows = 2, cols = 2, with.legend = FALSE)
+#seqplot(lhisq_m, type = "d", group = m_hr_clus$clustering$cluster5, border = NA, main = "clusters", rows = 2, cols = 3)
+#seqplot(lhisq_m, type = "d", group = m_hr_clus$clustering$cluster6, border = NA, main = "clusters", rows = 2, cols = 3, with.legend = FALSE)
+#seqplot(lhisq_m, type = "d", group = m_hr_clus$clustering$cluster7, border = NA, main = "clusters", rows = 2, cols = 4)
+#seqplot(lhisq_m, type = "d", group = m_hr_clus$clustering$cluster8, border = NA, main = "clusters", rows = 2, cols = 4, with.legend = FALSE)
+#seqplot(lhisq_m, type = "d", group = m_hr_clus$clustering$cluster9, border = NA, main = "clusters", rows = 2, cols = 5)
+#seqplot(lhisq_m, type = "d", group = m_hr_clus$clustering$cluster10, border = NA, main = "clusters", rows = 2, cols = 5, with.legend = FALSE)
+#table  (m_hr_clus$clustering$cluster4, m_hr_clus$clustering$cluster5)
+
+# Create a factor & Interpret
+#hr_clus6.labels  <- c("gp1", "gp2","gp3", "gp4", "gp5", "gp6")
+#lhi_m$hr_clus6 <- factor(m_hr_clus$clustering$cluster6, levels = c(1, 2, 3, 4, 5, 6), labels = hr_clus6.labels)
+
+#seqplot(lhisq_m, type = "I", group = lhisq_m$hr_clus6, sortv = "from.end", rows = 2, cols = 3, with.legend = FALSE) # Index plots
+```
+
+### 3.2 Partioning Around Medoids, initialised using hierarchical clustering
+
+```{r PAM}
+# Partitioning, also compute CQI automatically
+#m_PAM <- wcKMedRange(m_dist.ham, kvals = 2:15, initialclust = m_hc.wardd)
+#saveRDS(m_PAM, "m_PAM.rds")
+m_PAM <- readRDS("m_PAM.rds")
+# Retrieve PAM membership & Creat a factor & Interpret
+# Visualise PAM clusters
+```
+
+```{r CQI (hr hr+PAM)}
+# Computing CQI (as.clustrange & wcKMedRange automatically compute different cluster quality measures)
+m_hr_clus
+m_PAM
+
+# Plotting
+#plot(m_hr_clus , stat = "all", norm = "zscore", lwd = 2)
+#plot(m_hr_clus , stat = "all", norm = "zscore", lwd = 2, withlegend = FALSE)
+plot(m_PAM     , stat = "all", norm = "zscore", lwd = 2)
+plot(m_PAM     , stat = "all", norm = "zscore", lwd = 2, withlegend = FALSE)
+print(m_PAM$stats)
+View(m_PAM$stats)
+summary(m_PAM, max.rank = 3)
+
+# CQI by group
+# (Average) Silhouette Width (ASW,ASWw) by group
+m_PAM_clus5_CQI <- wcClusterQuality(m_dist.ham, m_PAM$clustering$cluster5)
+m_PAM_clus5_CQI$ASW
+```
+
+```{r NEW Retrieve PAM membership & Creat a factor & Interpret}
+process_pam_clusters <- function(df, pam_obj, k_min = 3, k_max = 9) {
+  summary_list <- list()
+  
+  for (k in k_min:k_max) {
+    col_name <- paste0("cluster", k)
+    pam_vec <- pam_obj$clustering[[col_name]]
+    
+    counts <- table(pam_vec)
+    pcts <- round(100 * counts / sum(counts), 1)
+    
+    group_nums <- seq_along(counts)
+    new_labels <- sprintf("Group %d (%.1f%%)", group_nums, pcts)
+    
+    target_col <- paste0("PAM_clus", k)
+    df[[target_col]] <- factor(pam_vec, levels = names(counts), labels = new_labels)
+    
+    summary_list[[k]] <- data.frame(
+      k_solution = paste("k =", k),
+      Group = paste("Group", group_nums),
+      Count = as.integer(counts),
+      Proportion = sprintf("%.1f%%", pcts)
+    )
+  }
+  
+  summary_table <- do.call(rbind, summary_list)
+  rownames(summary_table) <- NULL
+  return(list(dataset = df, summary = summary_table))
+}
+
+# 2. 定义辅助排序函数 (用于后续自定义 seqplot 的呈现位置)
+reorder_pam_levels <- function(factor_column, new_order) {
+  current_levels <- levels(factor_column)
+  updated_factor <- factor(factor_column, levels = current_levels[new_order])
+  return(updated_factor)
+}
+
+# 3. 自动处理男性数据
+pam_clus_numper_m <- process_pam_clusters(df = lhi_m, pam_obj = m_PAM, k_min = 3, k_max = 9)
+lhi_m <- pam_clus_numper_m$dataset
+
+
+# 5. 自定义绘图顺序 (按需使用)
+# 默认情况已自动排序为 Group 1, Group 2, Group 3...
+# 若需针对特定 K 值更改图像位置，请在此处调用 reorder_pam_levels。
+# 示例: 将 lhi_f 中 K=4 的分组顺序调整为 4, 1, 2, 3
+# lhi_f$PAM_clus4 <- reorder_pam_levels(lhi_f$PAM_clus4, new_order = c(4, 1, 2, 3))
+
+pam_clus_numper_m$summary
+View(pam_clus_numper_m$summary)
+library(writexl)
+write_xlsx(pam_clus_numper_m$summary, "pam_clusters_summary_m.xlsx")
+```
+
+```{r NEW Visualise PAM clusters - Male}
+m_dist.ham_dim1 <- readRDS("m_dist_ham_dim1.rds")
+s               <- m_dist.ham_dim1
+
+# 1. 循环输出 k=3 到 k=8 的组合图（统一使用 2x4 结构）
+for (k in 3:8) {
+  current_cex <- if(k %in% c(5, 6)) 0.91 else 1.0
+  current_group <- lhi_m[[paste0("PAM_clus", k)]]
+  
+  # 导出并显示 d-plot
+  mypng(filename = sprintf("m_clu_%d_d.png", k))
+  seqplot(lhisq_m, type = "d", group = current_group, rows = 2, cols = 4, 
+           ylab = "", cex.axis = current_cex, with.legend = FALSE)
+  dev.off()
+  seqplot(lhisq_m, type = "d", group = current_group, rows = 2, cols = 4, 
+           ylab = "", cex.axis = current_cex, with.legend = FALSE)
+  
+  # 导出并显示 i-plot
+  mypng(filename = sprintf("m_clu_%d_i.png", k))
+  seqplot(lhisq_m, type = "I", group = current_group, rows = 2, cols = 4, 
+          sortv = s, ylab = "", cex.axis = current_cex, with.legend = FALSE)
+  dev.off()
+  seqplot(lhisq_m, type = "I", group = current_group, rows = 2, cols = 4, 
+          sortv = s, ylab = "", cex.axis = current_cex, with.legend = FALSE)
+}
+
+# 2. 补充输出原代码中额外指定的 k=8 从头排序索引图
+mypng(filename = "m_clu_8_i_from_start.png")
+seqplot(lhisq_m, type = "I", group = lhi_m$PAM_clus8, rows = 2, cols = 4, 
+        sortv = "from.start", ylab = "", with.legend = FALSE)
+dev.off()
+seqplot(lhisq_m, type = "I", group = lhi_m$PAM_clus8, rows = 2, cols = 4, 
+        sortv = "from.start", ylab = "", with.legend = FALSE)
+
+
+# 3. 特殊处理 k=9 的拆分逻辑（同样保持 2x4 结构）
+current_group_9 <- lhi_m$PAM_clus9
+levs_9          <- levels(current_group_9)
+
+# Part 1: 前 8 个 Group (刚好填满 2x4 网格)
+idx_p1 <- current_group_9 %in% levs_9[1:8]
+g_p1   <- factor(current_group_9[idx_p1], levels = levs_9[1:8])
+
+# 导出并显示 m_clu_9_part1_d
+mypng(filename = "m_clu_9_part1_d.png")
+seqplot(lhisq_m[idx_p1, ], type = "d", group = g_p1, rows = 2, cols = 4, 
+         ylab = "", cex.axis = 1.0, with.legend = FALSE)
+dev.off()
+seqplot(lhisq_m[idx_p1, ], type = "d", group = g_p1, rows = 2, cols = 4, 
+         ylab = "", cex.axis = 1.0, with.legend = FALSE)
+
+# 导出并显示 m_clu_9_part1_i
+mypng(filename = "m_clu_9_part1_i.png")
+seqplot(lhisq_m[idx_p1, ], type = "I", group = g_p1, rows = 2, cols = 4, 
+        sortv = s[idx_p1], ylab = "", cex.axis = 1.0, with.legend = FALSE)
+dev.off()
+seqplot(lhisq_m[idx_p1, ], type = "I", group = g_p1, rows = 2, cols = 4, 
+        sortv = s[idx_p1], ylab = "", cex.axis = 1.0, with.legend = FALSE)
+
+
+# Part 2: 只有 Group 9
+idx_p2 <- current_group_9 == levs_9[9]
+g_p2   <- factor(current_group_9[idx_p2], levels = levs_9[9])
+
+# 导出并显示 m_clu_9_part2_d
+mypng(filename = "m_clu_9_part2_d.png")
+seqplot(lhisq_m[idx_p2, ], type = "d", group = g_p2, rows = 2, cols = 4, 
+        ylab = "", cex.axis = 1.0, with.legend = FALSE)
+dev.off()
+seqplot(lhisq_m[idx_p2, ], type = "d", group = g_p2, rows = 2, cols = 4, 
+        ylab = "", cex.axis = 1.0, with.legend = FALSE)
+
+# 导出并显示 m_clu_9_part2_i
+mypng(filename = "m_clu_9_part2_i.png")
+seqplot(lhisq_m[idx_p2, ], type = "I", group = g_p2, rows = 2, cols = 4, 
+        sortv = s[idx_p2], ylab = "", cex.axis = 1.0, with.legend = FALSE)
+dev.off()
+seqplot(lhisq_m[idx_p2, ], type = "I", group = g_p2, rows = 2, cols = 4, 
+        sortv = s[idx_p2], ylab = "", cex.axis = 1.0, with.legend = FALSE)
+```
+
+
+## Print to Excel
+```{r}
+#install.packages("openxlsx")
+library(openxlsx)
+
+workbook <- createWorkbook()
+
+addWorksheet(workbook, "f_pam_CQI")
+writeData(workbook, "f_pam_CQI", f_PAM$stats, rowNames = TRUE)
+
+addWorksheet(workbook, "m_pam_CQI")
+writeData(workbook, "m_pam_CQI", m_PAM$stats, rowNames = TRUE)
+
+# n <- table(f_PAM$clustering$cluster7)
+# clus7_asw_simple <- cbind(Count = n, Proportion = prop.table(n), f_PAM_clus7_CQI$ASW)
+# addWorksheet(workbook, "f_PAM_clus7_CQI_ASW")
+# writeData(workbook, "f_PAM_clus7_CQI_ASW", clus7_asw_simple, rowNames = TRUE) 
+
+addWorksheet(workbook, "pam_clus_numper_f")
+writeData(workbook, "pam_clus_numper_f", pam_clus_numper_f$summary, rowNames = TRUE)
+
+addWorksheet(workbook, "pam_clus_numper_m")
+writeData(workbook, "pam_clus_numper_m", pam_clus_numper_m$summary, rowNames = TRUE)
+
+# combined <- do.call(rbind, f_transrate_by_y4b_tbl)
+# n_states <- nrow(f_transrate_by_y4b_tbl[[1]]) 
+# rownames(combined) <- paste(rep(names(f_transrate_by_y4b_tbl), each = n_states), rownames(f_transrate_by_y4b_tbl[[1]]))
+# addWorksheet(workbook, "f_transrate_by_y4b_tbl")
+# writeData(workbook, "f_transrate_by_y4b_tbl", combined, rowNames = TRUE)
+# 
+# combined <- do.call(rbind, m_transrate_y4b)
+# n_states <- nrow(m_transrate_y4b[[1]]) 
+# rownames(combined) <- paste(rep(names(m_transrate_y4b), each = n_states), rownames(m_transrate_y4b[[1]]))
+# addWorksheet(workbook, "m_transrate_y4b")
+# writeData(workbook, "m_transrate_y4b", combined, rowNames = TRUE)
+
+saveWorkbook(workbook, "SeqA_ELSAw3w11LHI_results_June2026.xlsx", overwrite = TRUE)
+```
+
+```{r}
+# 1) 看 Trans 的真实分布(按 cohort 列百分比),确认 spike 在 1 是真的
+round(prop.table(table(Trans = m_basic$Trans, Cohort = lhi_m$y4b), 2), 3)
+
+# 2) 抽查几条序列,眼看是否真的只有约 1 次 transition
+print(lhisq_m[1:10, ], format = "SPS")        # SPS 直接显示 spell 与时长
+
+# 3) 确认状态空间与停留时间符合预期(男性应由 FT 主导)
+alphabet(lhisq_m)
+seqmeant(lhisq_m)                              # 各状态平均停留时间
+
+# 4) 交叉验证 Trans 与 seqtransn 完全一致
+all.equal(m_basic$Trans, as.vector(seqtransn(lhisq_m)))
+```
+
+```{r}
+tab_m <- round(prop.table(table(Trans = m_basic$Trans, Cohort = lhi_m$y4b), 2), 3)
+tab_m   # 一眼看到男性各 cohort 在 1 次 transition 上的占比
+
+# 想保留图形就用堆叠比例条形图,spike 在 1 会很直观
+mypng(filename = "trans_dist_m.png")
+barplot(tab_m, legend.text = rownames(tab_m),
+        args.legend = list(title = "Trans", cex = 0.7),
+        ylab = "Proportion", las = 2, cex.names = 0.7,
+        main = "Number of transitions by cohort (Men)")
+dev.off()
+
+tab_f <- round(prop.table(table(Trans = f_basic$Trans, Cohort = lhi_f$y4b), 2), 3)
+tab_f   # 一眼看到女性各 cohort 在 1 次 transition 上的占比
+
+# 想保留图形就用堆叠比例条形图,spike 在 1 会很直观
+mypng(filename = "trans_dist_f.png")
+barplot(tab_f, legend.text = rownames(tab_f),
+        args.legend = list(title = "Trans", cex = 0.7),
+        ylab = "Proportion", las = 2, cex.names = 0.7,
+        main = "Number of transitions by cohort (Women)")
+dev.off()
+```
+
+library(haven)
+write_dta(lhi_f, "lhi_f.dta")
+write_dta(lhi_m, "lhi_m.dta")
+
+# other code
+## other code: plots by group 
+```{r}
+if (FALSE) {
+# i-plot: plot of indiv seqs
+seqplot(lhisq_f, type = "I" , sortv = f_dist.ham_dim1, main = "I-plot: All Seqs (Women)"   , ylab = ""   , with.legend = FALSE)
+# d-plot: cross-sectional state-distribution-plot/chronogram
+seqplot(lhisq_f, type = "d" , border = NA            , main = "d-plot: cross-sectional state-distribution (Women)", ylab = "", with.legend = FALSE)
+seqplot(lhisq_f, type = "d" , group = lhi_f$y4b, border = NA, main = "Women", ylab = "")
+# mt-plot: plot of mean time spent in each state
+seqplot(lhisq_f, type = "mt", ylim = c(0,18)         , main = "mt-plot: mean time (year) spent in each state (Women)", ylab = "", with.legend = FALSE)
+seqplot(lhisq_f, type = "mt", group = lhi_f$y4b, ylim = c(0,40), main = "Women", ylab = "")
+seqmeant(lhisq_f, weighted = TRUE, prop = FALSE, serr = TRUE)
+mtime_m_y3b <- by(lhisq_f, lhi_f$y3b, seqmeant, weighted = TRUE, prop = FALSE)
+print(mtime_m_y3b)
+# Ht-plot: plot of series of (normalised) entropies
+seqplot(lhisq_f, type = "Ht", group = lhi_f$y3b, main = "Women")
+# plotting multiple curves of cross-sectional entropies
+library(TraMineRextras)
+seqplot.tentrop(lhisq_f, group = lhi_f$y3b, main = "Cross-sectional entropy (by generation)" , with.legend = FALSE)
+# dH-plot: normalised entropies over d-plots
+seqplot(lhisq_f, type = "dH", border = NA, main = "d-plot with cross-sectional entropies: state-distribution (Women)", ylab = "", with.legend = FALSE)
+seqplot(lhisq_f, type = "dH", group = lhi_f$y3b, border = NA, main = "Women", ylab = "")
+# Cross-sectional (Shannon's) Entropy 
+f_shannon <- seqstatd(lhisq_f)
+}
+```
+
+## other code
+```{r}
+if (FALSE) {
+
+# Distinct successive states and spell duration
+seqdss   (lhisq_f)[1:10,]     # Distinct successive states (DSS)
+seqdur   (lhisq_f)[1:10,1:10] # Duration in successive states
+seqistatd(lhisq_f)[1:10,]     # Longitudinal distribution (Time in each state)
+
+# calculate indicators for each individual
+f_basic <- seqindic (lhisq_f, indic = "basic")
+f_divty <- seqindic (lhisq_f, indic = "diversity")
+f_cmplx <- seqindic (lhisq_f, indic = "complexity")
+
+# show some cases
+f_labseq <- seqformat(lhisq_f, to = "SPS", SPS.out = list(xfix = "", sdsep = "/"), compress = TRUE)
+print(cbind(f_labseq, f_basic)[1:10,], row.names = FALSE)
+
+# Histograms by [y3b] (basic - number of transitions)
+par(mfrow=c(1,3))
+hist(f_basic$Trans[lhi_f$y3b == "1908/27 GreatG"], freq=FALSE, xlim=c(0,15), ylim=c(0,0.3), xlab="", main="#Trans, W 1908/27 GreatG")
+hist(f_basic$Trans[lhi_f$y3b == "1928/45 Silent"], freq=FALSE, xlim=c(0,15), ylim=c(0,0.3), xlab="", main="#Trans, W 1928/45 Silent")
+hist(f_basic$Trans[lhi_f$y3b == "1946/56 Boomer"], freq=FALSE, xlim=c(0,20), ylim=c(0,0.3), xlab="", main="#Trans, W 1946/56 Boomer")
+
+# Box plots of distributions by [y4b]
+par(mfrow=c(1,4))
+boxplot(f_basic$Trans~lhi_f$y4b ,main="Num of transitions",xlab="",ylab="",las=2)
+boxplot(f_divty$Entr~lhi_f$y4b  ,main="Entropy"           ,xlab="",ylab="",las=2)
+boxplot(f_cmplx$Cplx~lhi_f$y4b  ,main="Complexity"        ,xlab="",ylab="",las=2)
+boxplot(f_cmplx$Turb2n~lhi_f$y4b,main="Turbulence"        ,xlab="",ylab="",las=2)
+
+# mean values by [y3b]
+data_with_group     <- data.frame(group = lhi_f$y3b, f_basic)
+f_basic_mean_by_y3b <- data_with_group %>% group_by(group) %>% summarise(across(everything(), mean))
+print(f_basic_mean_by_y3b)
+data_with_group     <- data.frame(group = lhi_f$y3b, f_divty)
+f_divty_mean_by_y3b <- data_with_group %>% group_by(group) %>% summarise(across(everything(), mean))
+print(f_divty_mean_by_y3b)
+data_with_group     <- data.frame(group = lhi_f$y3b, f_cmplx)
+f_cmplx_mean_by_y3b <- data_with_group %>% group_by(group) %>% summarise(across(everything(), mean))
+print(f_cmplx_mean_by_y3b)
+
+f_allin_mean_by_y3b <- f_basic_mean_by_y3b %>%
+             left_join(f_divty_mean_by_y3b, by = "group") %>%
+             left_join(f_cmplx_mean_by_y3b, by = "group")
+print(f_allin_mean_by_y3b)
+
+library(writexl)
+write_xlsx(f_allin_mean_by_y3b, "all_indicators_mean_by_y3b.xlsx")
+
+# mean values & men vs. women
+f_basic_mean <- apply(f_basic,2,mean)
+f_divty_mean <- apply(f_divty,2,mean)
+f_cmplx_mean <- apply(f_cmplx,2,mean)
+#t_basic_mean           <- rbind(m_basic_mean, f_basic_mean) # Men vs. Women
+#rownames(t_basic_mean) <- c("Men", "Women")
+#t_cmplx_mean           <- rbind(m_cmplx_mean, f_cmplx_mean)
+#rownames(t_cmplx_mean) <- c("Men", "Women")
+#t_divty_mean           <- rbind(m_divty_mean, f_divty_mean)
+#rownames(t_divty_mean) <- c("Men", "Women")
+#t_basic_mean
+#t_cmplx_mean
+#t_divty_mean
+
+# Transition probabilities (Markov Chain of order 1)
+round(seqtrate(lhisq_f), digits = 3)
+}
+```
+
+## Typology Validation
+```{r Parametric bootstrap test for cluster homogeneity}
+# Randomised sequencing and duration
+
+# weighted - not work
+#rsd <- seqnullcqi(lhisq_f, f_clus.PAM, R = 50, model = "combined", seqdist.args = list(method = "HAM"), kmedoid = TRUE, parallel = TRUE)
+# Overall null distribution
+#plot(rsd, stat = "ASW", type = "density", norm = FALSE)
+# Cluster quality indices null distribution
+#plot(rsd, stat = "ASW", type = "line")
+
+# unweighted 
+#f_unwgt_dist.ham  <- seqdist(lhisq_f_unwgt, method = "HAM")
+#f_unwgt_hc.wardd  <- hclust(as.dist(f_unwgt_dist.ham), method = "ward.D")
+#f_unwgt_PAM       <- wcKMedRange(f_unwgt_dist.ham, kvals = 2:15, initialclust = f_unwgt_hc.wardd)
+#f_unwgt_bootstrap <- seqnullcqi(lhisq_f_unwgt, f_PAM, R = 10, model = "combined", seqdist.args = list(method = "HAM", with.missing = TRUE), kmedoid = TRUE, parallel = TRUE)
+#print(f_unwgt_bootstrap)
+#plot (f_unwgt_bootstrap, stat = "ASW", type = "line")
+```
+
+```{r Cluster Stability Assessment}
+#f_unwgt_dist.ham  <- seqdist(lhisq_f_unwgt, method = "HAM")
+#f_unwgt_hc.wardd  <- hclust(as.dist(f_unwgt_dist.ham), method = "ward.D")
+#f_unwgt_PAM       <- wcKMedRange(f_unwgt_dist.ham, kvals = 2:15, initialclust = f_unwgt_hc.wardd)
+#library(fpc)
+#f_unwgt_stab.hc.wardd <- clusterboot(f_unwgt_dist.ham, distances = TRUE, clustermethod = disthclustCBI, method = "ward.D", k = 6)
+#source("C:/Users/fbizh/OneDrive - University College London/Desktop/Academic/2_Stats/Adv/SeqA/202406_SHPWorksh_SeqA_MatthiasStuder_UNIG/scripts/cbi.R")
+#f_unwgt_stab.PAM      <- clusterboot(f_unwgt_dist.ham, distances = TRUE, clustermethod = wcKMedoidsCBI, k = 6)
+#seqplot(lhisq_f_unwgt, type = "d", group = f_unwgt_stab.hc.wardd$partition, border = NA, weighted = FALSE, row = 2, col = 3, main  = "Stability(hc.wardd)", with.legend = FALSE)
+#seqplot(lhisq_f_unwgt, type = "d", group = f_unwgt_stab.PAM$partition     , border = NA, weighted = FALSE, row = 2, col = 3, main  = "Stability(PAM)"     , with.legend = FALSE)
+#f_unwgt_stab.hc.wardd
+#f_unwgt_stab.PAM
+```
+
+## Exporting data with cluster membership
+```{r}
+library(haven)
+setwd("C:/Users/fbizh/OneDrive - University College London/Desktop/Data/ELSA_W11_accessed26Sept2025/UKDA-5050-stata/stata/stata13_se")
+write_dta(lhi_50f, "lhi_50f.dta")
+```
+
+
