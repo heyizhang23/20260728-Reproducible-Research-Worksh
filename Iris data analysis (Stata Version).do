@@ -16,7 +16,7 @@ list
 *2.Save the data
 ******************************************
 
-save "C:\Users\rmjdszh\OneDrive - University College London\Iris_repo_stata\Iris.dta"
+save "C:\Users\fbizh\OneDrive - University College London\Desktop\irisdata.dta", replace
 
 
 ******************************************
@@ -30,7 +30,7 @@ tab iris, nolabel
 keep if iris == 1 
 
 
-save "C:\Users\rmjdszh\OneDrive - University College London\Iris_repo_stata\Setosa.dta"
+save "C:\Users\fbizh\OneDrive - University College London\Desktop\Setosa.dta", replace
 
 ******************************************
 *4.Spilt the Iris data
